@@ -4,7 +4,7 @@ FROM python:3.12-slim
 # every remote interaction (clone, commit, push, PR) so the sandbox never needs
 # credentials. See workspace.py.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      git openssh-client ca-certificates \
+      git openssh-client ca-certificates libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
