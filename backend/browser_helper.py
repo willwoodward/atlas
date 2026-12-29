@@ -24,7 +24,8 @@ import secrets
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from mcp.types import Tool
 
 from auth import get_current_user
@@ -142,9 +143,47 @@ async def helper_socket(ws: WebSocket):
 
 
 @router.get("/frame")
-async def frame(user=Depends(get_current_user)):
-    """The helper's page after its last action (or null), for watching Atlas work."""
-    return link.frame
+async def frame(request: Request, user=Depends(get_current_user)):
+    """The page Atlas is working on, as a picture (or null): the helper's after its last
+    action, or else the server browser's right now (agent/server_browser.py)."""
+    if link.frame is not None:
+        return link.frame
+    got = await _agent(request, "GET", "/browser/frame")
+    if got is None or got.status_code != 200:
+        return None
+    state = await _agent(request, "GET", "/browser/state")
+    url = (state.json() or {}).get("url", "") if state is not None and state.status_code == 200 else ""
+    return {"url": url, "cmd": "", "at": datetime.now(timezone.utc).timestamp(),
+            "jpeg": base64.b64encode(got.content).decode()}
+
+
+@router.get("/state")
+async def server_state(request: Request, user=Depends(get_current_user)):
+    """The server browser's page, and whether it's handed over to you (null when none)."""
+    got = await _agent(request, "GET", "/browser/state")
+    return got.json() if got is not None and got.status_code == 200 else None
+
+
+@router.post("/take")
+async def take(request: Request, user=Depends(get_current_user)):
+    """Your tap or typing on a page the server browser handed over."""
+    body = await request.json()
+    got = await _agent(request, "POST", "/browser/take", body)
+    if got is None:
+        raise HTTPException(503, "The assistant is not reachable.")
+    if got.status_code != 200:
+        raise HTTPException(got.status_code, got.json().get("detail", "Couldn't."))
+    return got.json()
+
+
+async def _agent(request: Request, method: str, path: str, body: dict | None = None):
+    from routers.assistant import AGENT_URL
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            return await client.request(method, AGENT_URL + path, json=body,
+                                        headers={"Authorization": request.headers.get("authorization", "")})
+    except httpx.HTTPError:
+        return None
 
 
 @router.get("/status")

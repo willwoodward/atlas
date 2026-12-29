@@ -12,10 +12,11 @@ import logging
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 import background
+import server_browser
 from auth import get_current_user
 from questions import cancel_run, deliver
 from runtime import MODEL_ID, stream_reply
@@ -70,6 +71,40 @@ class AnswerRequest(BaseModel):
 @app.get("/health")
 async def health():
     return {"status": "ok", "model": MODEL_ID}
+
+
+@app.get("/browser/state")
+async def browser_state(user: dict = Depends(get_current_user)):
+    """The server browser's page and whether it's handed over (null when none is running)."""
+    resp = await server_browser.view("GET", "/state")
+    return resp.json() if resp is not None and resp.status_code == 200 else None
+
+
+@app.get("/browser/frame")
+async def browser_frame(user: dict = Depends(get_current_user)):
+    resp = await server_browser.view("GET", "/frame")
+    if resp is None or resp.status_code != 200:
+        return Response(status_code=204)
+    return Response(resp.content, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+class Take(BaseModel):
+    kind: str = Field(..., pattern="^(click|type|key|scroll)$")
+    x: float = Field(0, ge=0, le=1)
+    y: float = Field(0, ge=-1, le=1)
+    text: str = Field("", max_length=500)
+    key: str = Field("", max_length=20)
+
+
+@app.post("/browser/take")
+async def browser_take(take: Take, user: dict = Depends(get_current_user)):
+    """Your tap or typing on a page Atlas handed over (refused before that)."""
+    resp = await server_browser.view("POST", "/take", take.model_dump())
+    if resp is None:
+        raise HTTPException(409, "No browser is running.")
+    if resp.status_code != 200:
+        raise HTTPException(409, resp.json().get("error", "Couldn't."))
+    return resp.json()
 
 
 @app.post("/chat")

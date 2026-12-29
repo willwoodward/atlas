@@ -569,7 +569,7 @@ export default function AssistantChat({ orbSize = 200, ring1 = 300, ring2 = 240,
         ) : (
           <div key={i} style={{ maxWidth: '100%' }}>
             <ToolTrace tools={m.tools} latestUndo={latestUndo} />
-            <BrowserLive tools={[...(m.tools || []), ...(m.agentActivity || []).map(a => a.tool)]} live={busy && i === messages.length - 1} />
+            <BrowserLive tools={[...(m.tools || []), ...(m.agentActivity || []).map(a => a.tool)]} live={busy && i === messages.length - 1} last={i === messages.length - 1} onDone={text => submit(text)} />
             <ToolCards tools={m.tools} onChoose={text => submit(text)} />
             <ResearchPanel research={m.research} />
             <CodingPanel coding={m.coding} />

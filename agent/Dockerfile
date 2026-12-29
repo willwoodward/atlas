@@ -16,6 +16,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 # used only with ATLAS_CLOUD_BROWSER=1 (cloud_browser.py). No Chromium: too big.
 RUN WOODWORK_HOME=/opt/woodwork woodwork browser install --only lightpanda
 ENV WOODWORK_LIGHTPANDA=/opt/woodwork/browser/bin/lightpanda
+# Chromium (and its system libraries) for Atlas's own browser, used only with
+# ATLAS_SERVER_BROWSER=1 (server_browser.py): pages Lightpanda can't run, and
+# handing a page over for the user to take over from the chat.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+RUN python -m playwright install --with-deps --only-shell chromium
 
 COPY . .
 

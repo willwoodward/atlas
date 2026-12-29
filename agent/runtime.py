@@ -26,6 +26,7 @@ from strands_tools import tavily
 import agent_settings as agents_cfg
 import workflows
 from coding import CODING_ENABLED, delegate_coding
+import server_browser
 import ww
 from progress import emitter, set_progress_queue
 from questions import ask_user, set_run_id
@@ -118,6 +119,19 @@ FALLBACK_PROMPT = """You are Atlas, {name}'s personal assistant inside their own
 life dashboard. Today is {today}. Use your tools to look things up rather than \
 guessing, and be concise."""
 
+
+SERVER_BROWSER_SECTION = """
+
+The browser now runs on Atlas's server, not on the user's laptop: ignore what \
+was said above about the laptop, browser_request_site and saved workflows \
+(they don't apply). Any public site opens. Pages are numbered lines; act by \
+number, and after each action you see only what changed. If a page looks \
+empty or broken, browser_switch to chromium. The user watches the page in the \
+chat as you work. browser_handoff lets them take over the page from the chat \
+on their phone: use it for paying, signing in and captchas, with exactly \
+what's in the basket. A click that books, pays, sends or deletes needs \
+`confirm` with the button's words, and only after the user said yes to it. \
+Never type card details or passwords."""
 
 APP_SECTION = """In the app: the user sees the chat inside their Atlas app, and your tools \
 work with it.
@@ -404,6 +418,8 @@ async def stream_reply(messages: list[dict], user_name: str, run_id: str | None 
     subs = agents_cfg.subagents_for(cfg, who)
     system_prompt = build_system_prompt(system_prompt, user, today, memory, spoken, background, voice_only,
                                         coding=None if not me else "coder" in subs)
+    if server_browser.enabled() and not me:
+        system_prompt += SERVER_BROWSER_SECTION
     ask, off = agents_cfg.ask_lists(cfg)
     approval = (background or {}).get("approval") if background else None
 
@@ -439,9 +455,13 @@ async def stream_reply(messages: list[dict], user_name: str, run_id: str | None 
         # own agents). No ask_user where nobody can see the question:
         # background and voice-only runs. Tools switched off on the Agents
         # page are left out; skills come with load_skill.
+        # The server browser (server_browser.py) stands in for the helper's: same names.
+        own_browser = await asyncio.to_thread(server_browser.tools) if not me else []
+        if own_browser:
+            tools = [t for t in tools if not agents_cfg.tool_name(t).startswith("browser_")]
         names = [agents_cfg.tool_name(t) for t in tools]
         opener = lambda a: _open_for_agent(a, run_id, approval, names)  # noqa: E731
-        own = local_tools(background=bool(background) or voice_only, cfg=cfg, agent_id=who)
+        own = local_tools(background=bool(background) or voice_only, cfg=cfg, agent_id=who) + own_browser
         # Saved browser workflows run as one tool (workflows.py), which uses
         # get_workflow / log_workflow_run itself; the model doesn't need those.
         if any(n.startswith("browser_") for n in names):
