@@ -11,6 +11,8 @@ import { loadConfig, grantSite, CONFIG_PATH, DIR } from './config.js'
 
 const VERSION = '0.1.0'
 const logFile = path.join(DIR, 'helper.log')
+// Commands after which the chat gets a picture of the page (not screenshot, handoff, close).
+const FRAMED = new Set(['open', 'click', 'type', 'select', 'press', 'scroll', 'back', 'expect'])
 
 function log(line) {
   const stamp = new Date().toISOString().replace('T', ' ').slice(0, 19)
@@ -87,6 +89,11 @@ function connect() {
         ws.send(JSON.stringify(reply))
         // A site was just allowed: tell Atlas's settings page about the new list.
         if (msg.cmd === 'request_site' && reply.ok) ws.send(JSON.stringify({ type: 'hello', version: VERSION, sites: cfg.sites }))
+        // What the page looks like now, for the chat to show (after the reply: never slows Atlas).
+        if (reply.ok && FRAMED.has(msg.cmd)) {
+          const frame = await browser.frame().catch(() => null)
+          if (frame && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'frame', cmd: msg.cmd, ...frame }))
+        }
       }
     })
   })

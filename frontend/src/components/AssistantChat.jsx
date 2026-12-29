@@ -9,6 +9,7 @@ import { SettingsButton, MemoryEditChip } from './AssistantMemory.jsx'
 import { KeepButton, PastChatsButton, KeepNote } from './PastChats.jsx'
 import { ToolCards, ActionUndoChip } from './ChatCards.jsx'
 import ApprovalCard from './ApprovalCard.jsx'
+import BrowserLive from './BrowserLive.jsx'
 import AgentPicker, { useChatAgent } from './AgentPicker.jsx'
 import { voiceSupported } from '../hooks/useVoiceInput.js'
 import { useVoiceConversation } from '../hooks/useVoiceConversation.js'
@@ -568,6 +569,7 @@ export default function AssistantChat({ orbSize = 200, ring1 = 300, ring2 = 240,
         ) : (
           <div key={i} style={{ maxWidth: '100%' }}>
             <ToolTrace tools={m.tools} latestUndo={latestUndo} />
+            <BrowserLive tools={[...(m.tools || []), ...(m.agentActivity || []).map(a => a.tool)]} live={busy && i === messages.length - 1} />
             <ToolCards tools={m.tools} onChoose={text => submit(text)} />
             <ResearchPanel research={m.research} />
             <CodingPanel coding={m.coding} />

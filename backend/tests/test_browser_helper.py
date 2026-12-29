@@ -149,6 +149,21 @@ def test_hello_shows_in_status(app, monkeypatch, link, auth):
         assert tc.get("/api/browser/status").status_code in (401, 403)
 
 
+def test_the_chat_sees_the_latest_frame_until_the_helper_leaves(app, monkeypatch, link, auth):
+    monkeypatch.setattr(bh, "HELPER_KEY", KEY)
+    with TestClient(app) as tc:
+        assert tc.get("/api/browser/frame", headers=auth).json() is None
+        with tc.websocket_connect("/api/browser/helper", headers={"Authorization": f"Bearer {KEY}"}) as ws:
+            ws.send_text(json.dumps({"type": "frame", "cmd": "click", "url": "https://www.irishrail.ie/", "jpeg": "abc"}))
+            ws.send_text(json.dumps({"type": "frame", "cmd": "open", "url": "https://x/", "jpeg": "x" * (bh.FRAME_MAX + 1)}))  # too big: ignored
+            ws.send_text(json.dumps({"type": "ping"}))
+            assert json.loads(ws.receive_text()) == {"type": "pong"}  # both frames were handled
+            got = tc.get("/api/browser/frame", headers=auth).json()
+            assert (got["cmd"], got["url"], got["jpeg"]) == ("click", "https://www.irishrail.ie/", "abc")
+        assert tc.get("/api/browser/frame", headers=auth).json() is None
+        assert tc.get("/api/browser/frame").status_code in (401, 403)
+
+
 async def test_notes_routes(client, auth):
     db = await _db()
     try:

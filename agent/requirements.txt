@@ -11,4 +11,4 @@ tzdata==2024.2
 # woodwork repo while it's private. agent/wheels/ is gitignored: the tests and deploy
 # workflows build it (secret WOODWORK_TOKEN). Locally, from the woodwork repo:
 #   uv build --wheel packages/woodwork -o ~/code/personal-os/agent/wheels
-./wheels/woodwork-0.1.0.dev0-py3-none-any.whl
+./wheels/woodwork-0.1.0.dev0-py3-none-any.whl[browser]  # browser: cloud_browser.py

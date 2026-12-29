@@ -37,6 +37,7 @@ COMMAND_TIMEOUT = 90  # seconds; a slow booking page can take a while to settle
 ASK_TIMEOUT = 150  # asking the user to allow a site: they have 2 minutes to answer
 NOTES_PREFIX = "browser.site_notes:"
 NOTES_MAX = 4000
+FRAME_MAX = 600_000  # base64 characters: a viewport JPEG at quality 45 is far under
 
 
 class HelperOffline(Exception):
@@ -51,6 +52,8 @@ class _Link:
         self.info: dict = {}
         self.connected_at: str | None = None
         self.pending: dict[str, asyncio.Future] = {}
+        # The helper's page after its last action, for the chat to show. Memory only.
+        self.frame: dict | None = None
         # One command at a time: it's one browser, and the agent works in steps.
         self.lock = asyncio.Lock()
 
@@ -82,7 +85,7 @@ class _Link:
     def drop(self, ws: WebSocket) -> None:
         if self.ws is not ws:
             return  # an older connection that was already replaced
-        self.ws, self.info, self.connected_at = None, {}, None
+        self.ws, self.info, self.connected_at, self.frame = None, {}, None, None
         for fut in self.pending.values():
             if not fut.done():
                 fut.set_exception(HelperOffline())
@@ -123,6 +126,11 @@ async def helper_socket(ws: WebSocket):
             msg = json.loads(await ws.receive_text())
             if msg.get("type") == "hello":
                 link.info = {"sites": [str(s) for s in msg.get("sites", [])][:50], "version": str(msg.get("version", ""))[:20]}
+            elif msg.get("type") == "frame":
+                jpeg = str(msg.get("jpeg", ""))
+                if len(jpeg) <= FRAME_MAX:
+                    link.frame = {"url": str(msg.get("url", ""))[:300], "cmd": str(msg.get("cmd", ""))[:20],
+                                  "at": datetime.now(timezone.utc).timestamp(), "jpeg": jpeg}
             elif msg.get("type") == "ping":
                 await ws.send_text(json.dumps({"type": "pong"}))
             elif msg.get("id"):
@@ -131,6 +139,12 @@ async def helper_socket(ws: WebSocket):
         pass
     finally:
         link.drop(ws)
+
+
+@router.get("/frame")
+async def frame(user=Depends(get_current_user)):
+    """The helper's page after its last action (or null), for watching Atlas work."""
+    return link.frame
 
 
 @router.get("/status")

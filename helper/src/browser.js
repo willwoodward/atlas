@@ -387,6 +387,14 @@ export class Browser {
     return { url: this.current().url(), screenshot: buf.toString('base64'), mime: 'image/jpeg' }
   }
 
+  // A small picture of the page for Atlas's chat, to watch it work. Never of a page handed
+  // to the user (current() refuses those), and nothing is kept here.
+  async frame() {
+    const p = this.current()
+    const buf = await p.screenshot({ type: 'jpeg', quality: 45, timeout: 5000 })
+    return { url: p.url(), jpeg: buf.toString('base64') }
+  }
+
   async handoff({ summary }) {
     const p = this.current()
     this.handedOver.add(p)

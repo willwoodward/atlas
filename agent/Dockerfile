@@ -12,6 +12,10 @@ WORKDIR /app
 COPY requirements.txt .
 COPY wheels/ wheels/
 RUN pip install --no-cache-dir -r requirements.txt
+# Lightpanda (pinned, checksum-checked) for the researchers' server browser,
+# used only with ATLAS_CLOUD_BROWSER=1 (cloud_browser.py). No Chromium: too big.
+RUN WOODWORK_HOME=/opt/woodwork woodwork browser install --only lightpanda
+ENV WOODWORK_LIGHTPANDA=/opt/woodwork/browser/bin/lightpanda
 
 COPY . .
 
