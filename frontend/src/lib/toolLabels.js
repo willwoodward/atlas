@@ -88,6 +88,8 @@ const TOOL_LABELS = {
   browser_request_site: 'Asking you to allow a website',
   save_site_notes: 'Saving notes on the site',
   browser_expect: 'Checking the page',
+  browser_read: 'Reading a website',
+  browser_switch: 'Switching browsers',
   list_workflows: 'Checking saved workflows',
   run_workflow: 'Running a saved workflow',
   save_workflow: 'Saving the steps as a workflow',

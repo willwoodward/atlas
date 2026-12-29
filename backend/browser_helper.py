@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import Response
 from mcp.types import Tool
 
 from auth import get_current_user
@@ -162,6 +163,27 @@ async def server_state(request: Request, user=Depends(get_current_user)):
     """The server browser's page, and whether it's handed over to you (null when none)."""
     got = await _agent(request, "GET", "/browser/state")
     return got.json() if got is not None and got.status_code == 200 else None
+
+
+@router.get("/events")
+async def server_events(request: Request, user=Depends(get_current_user)):
+    """The server browser's recording, from event `from` (-1: the latest page): the chat
+    replays it live (rrweb)."""
+    start = request.query_params.get("from", "-1")
+    got = await _agent(request, "GET", f"/browser/events?from={int(start)}")
+    return got.json() if got is not None and got.status_code == 200 else {"events": [], "next": 0}
+
+
+@router.get("/player/{name}")
+async def player(name: str, request: Request, user=Depends(get_current_user)):
+    """rrweb's Replayer (replay.js, replay.css), from the agent's browser install."""
+    if name not in ("replay.js", "replay.css"):
+        raise HTTPException(404, "Not found")
+    got = await _agent(request, "GET", f"/browser/{name}")
+    if got is None or got.status_code != 200:
+        raise HTTPException(404, "No browser is running.")
+    return Response(got.content, media_type=got.headers.get("content-type", "text/plain"),
+                    headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.post("/take")

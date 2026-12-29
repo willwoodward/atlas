@@ -11,7 +11,7 @@ import json
 import logging
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -86,6 +86,22 @@ async def browser_frame(user: dict = Depends(get_current_user)):
     if resp is None or resp.status_code != 200:
         return Response(status_code=204)
     return Response(resp.content, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/browser/events")
+async def browser_events(start: int = Query(-1, alias="from"), user: dict = Depends(get_current_user)):
+    """The server browser's recording from event `from` (-1: the latest page), to replay live."""
+    resp = await server_browser.view("GET", f"/events?from={start}")
+    return resp.json() if resp is not None and resp.status_code == 200 else {"events": [], "next": 0}
+
+
+@app.get("/browser/{name}")
+async def browser_player(name: Literal["replay.js", "replay.css"], user: dict = Depends(get_current_user)):
+    """rrweb's Replayer, which the chat uses to show the recording."""
+    resp = await server_browser.view("GET", f"/{name}")
+    if resp is None or resp.status_code != 200:
+        raise HTTPException(404, "No browser is running.")
+    return Response(resp.content, media_type=resp.headers.get("content-type", "text/plain"))
 
 
 class Take(BaseModel):

@@ -14,6 +14,7 @@ export default function BrowserLive({ tools = [], live, last, onDone }) {
   const { token } = useAuth()
   const [frame, setFrame] = useState(null)
   const [handed, setHanded] = useState(false)
+  const [server, setServer] = useState(false)  // the server browser (else the laptop helper)
   const [text, setText] = useState('')
   const [error, setError] = useState(null)
   const since = useRef(Date.now() / 1000 - 5)  // only pictures from this turn
@@ -25,13 +26,13 @@ export default function BrowserLive({ tools = [], live, last, onDone }) {
     if (got && got.at >= since.current) setFrame(got)
   }, [token])  // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Pictures while Atlas works, or while the page is yours.
+  // Pictures: the helper's while Atlas works, or the page while it's yours.
   useEffect(() => {
-    if (!token || !browsing || !(live || handed)) return
+    if (!token || !browsing || !((live && !server) || (handed && last))) return
     refresh()
     const id = setInterval(refresh, EVERY_MS)
     return () => clearInterval(id)
-  }, [live, handed, browsing, token, refresh])
+  }, [live, handed, server, last, browsing, token, refresh])
 
   // Is the page handed over to you? Only asked about the latest reply.
   useEffect(() => {
@@ -39,7 +40,7 @@ export default function BrowserLive({ tools = [], live, last, onDone }) {
     let stop = false
     const check = () => fetch(`${API}/api/browser/state`, { headers: auth })
       .then(r => (r.ok ? r.json() : null)).catch(() => null)
-      .then(s => { if (!stop) setHanded(!!s?.handed) })
+      .then(s => { if (!stop) { setHanded(!!s?.handed); setServer(!!s) } })
     check()
     const id = setInterval(check, 3000)
     return () => { stop = true; clearInterval(id) }
@@ -59,8 +60,10 @@ export default function BrowserLive({ tools = [], live, last, onDone }) {
     take({ kind: 'click', x: (e.clientX - box.left) / box.width, y: (e.clientY - box.top) / box.height })
   }
 
-  if (!frame) return null
   const mine = handed && last
+  // Watching Atlas work: the server browser's recording, replayed live. Taking over: pictures.
+  if (!mine && browsing && server) return <Replay token={token} live={live} />
+  if (!frame) return null
   return (
     <figure style={{ margin: '4px 0 10px', maxWidth: mine ? 420 : 520 }}>
       <img src={`data:image/jpeg;base64,${frame.jpeg}`} alt="What Atlas sees in the browser" onClick={mine ? tap : undefined}
@@ -92,4 +95,81 @@ export default function BrowserLive({ tools = [], live, last, onDone }) {
 
 function Btn({ style, ...props }) {
   return <button {...props} style={{ padding: '6px 11px', borderRadius: 8, border: '1px solid var(--bd)', background: 'transparent', color: 'var(--mid)', fontSize: 13, fontFamily: 'inherit', cursor: 'pointer', ...style }} />
+}
+
+/**
+ * The server browser's recording (rrweb), replayed live: the page as it is
+ * now, rebuilt here with the site's own styles. Works in Lightpanda too,
+ * which can't take pictures.
+ */
+function Replay({ token, live }) {
+  const box = useRef(null)
+  const screen = useRef(null)
+  const [shown, setShown] = useState(false)
+
+  useEffect(() => {
+    if (!token) return
+    let stop = false, from = -1, replayer = null, first = 0, latest = 0, timer = null
+    const auth = { Authorization: `Bearer ${token}` }
+    const fit = () => {
+      const frame = screen.current?.querySelector('iframe')
+      if (!frame || !box.current) return
+      const w = +frame.width || 1280, h = +frame.height || 800
+      const k = Math.min(1, box.current.clientWidth / w)
+      screen.current.style.transform = `scale(${k})`
+      box.current.style.height = `${Math.min(h * k, 520)}px`
+    }
+    const tick = async () => {
+      const got = await fetch(`${API}/api/browser/events?from=${from}`, { headers: auth })
+        .then(r => (r.ok ? r.json() : null)).catch(() => null)
+      if (stop || !got) return
+      if (from >= 0 && got.next < from) { from = -1; replayer?.destroy(); replayer = null; return }  // a new browser
+      from = got.next
+      const events = got.events || []
+      const start = replayer ? 0 : events.findIndex(e => e.type === 4)
+      if (start < 0 || !events.length) return
+      if (!replayer) {
+        await player(auth)
+        if (stop || !window.rrwebReplay) return
+        first = events[start].timestamp
+        replayer = new window.rrwebReplay.Replayer(events.slice(start), { root: screen.current, mouseTail: false, showWarning: false })
+        setShown(true)
+      } else {
+        events.forEach(e => replayer.addEvent(e))
+      }
+      latest = Math.max(latest, events[events.length - 1].timestamp)
+      replayer.pause(latest - first)  // the newest moment, not a replay at speed
+      fit()
+    }
+    const loop = async () => { await tick(); if (!stop && live) timer = setTimeout(loop, 1000) }
+    loop()
+    return () => { stop = true; clearTimeout(timer) }
+  }, [token, live])
+
+  return (
+    <figure style={{ margin: '4px 0 10px', maxWidth: 520, display: shown ? 'block' : 'none' }}>
+      <div ref={box} style={{ position: 'relative', overflow: 'hidden', borderRadius: 8, border: '1px solid var(--bd)', background: '#fff' }}>
+        <div ref={screen} style={{ transformOrigin: '0 0', position: 'absolute', top: 0, left: 0, pointerEvents: 'none' }} />
+      </div>
+      <figcaption style={{ fontSize: 11.5, color: 'var(--faint)', marginTop: 4 }}>{live ? 'Live · ' : ''}Atlas's browser</figcaption>
+    </figure>
+  )
+}
+
+let loading = null
+/** rrweb's Replayer, loaded once (through the API, which needs your login). */
+function player(auth) {
+  loading ??= Promise.all(['replay.js', 'replay.css'].map(name =>
+    fetch(`${API}/api/browser/player/${name}`, { headers: auth }).then(r => (r.ok ? r.text() : Promise.reject(r)))))
+    .then(([js, css]) => new Promise(done => {
+      const style = document.createElement('style')
+      style.textContent = css
+      document.head.appendChild(style)
+      const script = document.createElement('script')
+      script.src = URL.createObjectURL(new Blob([js], { type: 'text/javascript' }))
+      script.onload = done
+      document.head.appendChild(script)
+    }))
+    .catch(() => { loading = null })
+  return loading
 }

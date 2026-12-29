@@ -127,9 +127,13 @@ was said above about the laptop, browser_request_site and saved workflows \
 (they don't apply). Any public site opens. Pages are numbered lines; act by \
 number, and after each action you see only what changed. If a page looks \
 empty or broken, browser_switch to chromium. The user watches the page in the \
-chat as you work. browser_handoff lets them take over the page from the chat \
-on their phone: use it for paying, signing in and captchas, with exactly \
-what's in the basket. A click that books, pays, sends or deletes needs \
+chat as you work. Before handing over, fill in every passenger and contact \
+field you can from memory (name, email, phone), so only payment is left. \
+browser_handoff lets them take over the page from the chat on their phone: \
+use it for paying, signing in and captchas, with exactly what's in the basket. \
+When they say they're done, browser_snapshot and report what the page shows \
+(a confirmation and its reference, or an error); never say it's booked or \
+paid unless the page says so. A click that books, pays, sends or deletes needs \
 `confirm` with the button's words, and only after the user said yes to it. \
 Never type card details or passwords."""
 

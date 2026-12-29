@@ -27,47 +27,73 @@ function prettyJson(raw) {
   try { return JSON.stringify(JSON.parse(raw), null, 2) } catch { return raw }
 }
 
+// A run of browser steps shows as one line (tap to see them): a booking can take fifty.
+const isBrowser = t => /^browser_/.test(typeof t === 'string' ? t : t?.name || '')
+
 export function ToolTrace({ tools = [], latestUndo }) {
   const [open, setOpen] = useState({})
   if (tools.length === 0) return null
+  const rows = []  // [index, tool] or { at, steps }
+  tools.forEach((t, i) => {
+    const prev = rows[rows.length - 1]
+    if (isBrowser(t) && prev?.steps) prev.steps.push([i, t])
+    else rows.push(isBrowser(t) ? { at: i, steps: [[i, t]] } : [i, t])
+  })
+  const row = ([i, t]) => <ToolRow key={i} t={t} isOpen={open[i]} toggle={() => setOpen(p => ({ ...p, [i]: !p[i] }))} latestUndo={latestUndo} />
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 8 }}>
-      {tools.map((t, i) => {
-        // Threads saved before tool details existed stored plain names.
-        const tool = typeof t === 'string' ? { name: t } : t
-        // A tool you rejected (Agents page → ask first) was cancelled, not broken.
-        const declined = tool.status === 'error' && /said no/i.test(tool.output || '')
-        const failed = tool.status === 'error' && !declined
-        const hasDetail = tool.input || tool.output
-        const isOpen = open[i]
-        return (
-          <div key={i}>
-            <div
-              onClick={() => hasDetail && setOpen(p => ({ ...p, [i]: !p[i] }))}
-              style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: failed ? 'var(--accent)' : 'var(--muted)', cursor: hasDetail ? 'pointer' : 'default' }}
-            >
-              <span style={{ width: 5, height: 5, borderRadius: '50%', background: failed ? 'var(--accent)' : 'var(--accent)', flexShrink: 0, opacity: failed ? 1 : .6 }} />
-              {toolLabel(tool.name)}
-              {failed && <span style={{ fontSize: 11 }}>· failed</span>}
-              {declined && <span style={{ fontSize: 11 }}>· declined</span>}
-              {tool.memory && <MemoryEditChip edit={tool.memory} />}
-              {tool.undoId && !tool.memory && <ActionUndoChip id={tool.undoId} isLatest={tool.undoId === latestUndo} />}
-              {hasDetail && (
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"
-                  style={{ color: 'var(--faint)', transition: 'transform .18s', transform: isOpen ? 'rotate(90deg)' : 'none' }}>
-                  <path d="M9 6l6 6-6 6" />
-                </svg>
-              )}
-            </div>
-            {isOpen && hasDetail && (
-              <div style={{ margin: '6px 0 6px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {tool.input && <CodeBlock label="Arguments" body={prettyJson(tool.input)} />}
-                {tool.output && <CodeBlock label={failed ? 'Error' : 'Result'} body={tool.output} tone={failed ? '#c15f3c' : undefined} />}
-              </div>
-            )}
+      {rows.map(r => !r.steps ? row(r) : r.steps.length === 1 ? row(r.steps[0]) : (
+        <div key={`b${r.at}`}>
+          <div onClick={() => setOpen(p => ({ ...p, [`b${r.at}`]: !p[`b${r.at}`] }))}
+            style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: 'var(--muted)', cursor: 'pointer' }}>
+            <span style={{ width: 5, height: 5, borderRadius: '50%', background: 'var(--accent)', flexShrink: 0, opacity: .6 }} />
+            Using the browser
+            <span style={{ color: 'var(--faint)' }}>· {r.steps.length} steps · {toolLabel(r.steps[r.steps.length - 1][1].name || r.steps[r.steps.length - 1][1])}</span>
+            <Chevron open={open[`b${r.at}`]} />
           </div>
-        )
-      })}
+          {open[`b${r.at}`] && <div style={{ margin: '4px 0 4px 12px', display: 'flex', flexDirection: 'column', gap: 3 }}>{r.steps.map(row)}</div>}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function Chevron({ open }) {
+  return (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"
+      style={{ color: 'var(--faint)', transition: 'transform .18s', transform: open ? 'rotate(90deg)' : 'none' }}>
+      <path d="M9 6l6 6-6 6" />
+    </svg>
+  )
+}
+
+function ToolRow({ t, isOpen, toggle, latestUndo }) {
+  // Threads saved before tool details existed stored plain names.
+  const tool = typeof t === 'string' ? { name: t } : t
+  // A tool you rejected (Agents page → ask first) was cancelled, not broken.
+  const declined = tool.status === 'error' && /said no/i.test(tool.output || '')
+  const failed = tool.status === 'error' && !declined
+  const hasDetail = tool.input || tool.output
+  return (
+    <div>
+      <div
+        onClick={() => hasDetail && toggle()}
+        style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, color: failed ? 'var(--accent)' : 'var(--muted)', cursor: hasDetail ? 'pointer' : 'default' }}
+      >
+        <span style={{ width: 5, height: 5, borderRadius: '50%', background: 'var(--accent)', flexShrink: 0, opacity: failed ? 1 : .6 }} />
+        {toolLabel(tool.name)}
+        {failed && <span style={{ fontSize: 11 }}>· failed</span>}
+        {declined && <span style={{ fontSize: 11 }}>· declined</span>}
+        {tool.memory && <MemoryEditChip edit={tool.memory} />}
+        {tool.undoId && !tool.memory && <ActionUndoChip id={tool.undoId} isLatest={tool.undoId === latestUndo} />}
+        {hasDetail && <Chevron open={isOpen} />}
+      </div>
+      {isOpen && hasDetail && (
+        <div style={{ margin: '6px 0 6px 12px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {tool.input && <CodeBlock label="Arguments" body={prettyJson(tool.input)} />}
+          {tool.output && <CodeBlock label={failed ? 'Error' : 'Result'} body={tool.output} tone={failed ? '#c15f3c' : undefined} />}
+        </div>
+      )}
     </div>
   )
 }
