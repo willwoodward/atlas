@@ -105,17 +105,17 @@ def test_parse_mcp_results():
     assert wf._parse({"status": "success", "content": [{"text": "[1, 2]"}]}) == {"result": [1, 2]}
 
 
-class Event:
-    def __init__(self, name):
-        self.tool_use, self.cancel_tool = {"name": name}, False
-
-
 def test_budget_counts_actions_not_looking():
-    b = wf._Budget(2)
-    events = [Event(n) for n in ("browser_snapshot", "browser_click", "browser_screenshot", "browser_type", "browser_click")]
-    for e in events:
-        b._before(e)
-    assert [bool(e.cancel_tool) for e in events] == [False, False, False, False, True]
+    """The budget pipe (ww.py), run by Woodwork as the step's tools are called."""
+    from woodwork.runtime import run as run_handlers
+    from woodwork.testing import event
+
+    hooks = wf.ww.hooks("workflow-step", budget=2, ir=wf.ww.project({}))
+    names = ("browser_snapshot", "browser_click", "browser_screenshot", "browser_type", "browser_click")
+    results = [run_handlers(hooks.project, "workflow-step",
+                            event("before_tool", tool=n).model_copy(update={"session": hooks.session}),
+                            hooks.root).result for n in names]
+    assert [r.action == "deny" for r in results] == [False, False, False, False, True]
 
 
 def test_fill_accepts_the_params_prefix():

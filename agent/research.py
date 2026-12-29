@@ -13,6 +13,11 @@ summaries for the orchestrator to synthesise.
 
 Nothing here is domain-specific. The orchestrator supplies the topics, so the
 same machinery serves trip planning, market research or a technical comparison.
+
+Researchers are the `researcher` agent of Atlas's Woodwork project (ww.py):
+its handlers report their tool calls and ask before "ask" tools, and its
+max_concurrent and timeout bound the team. The same agent runs on its own as
+a Woodwork session for background research (background.py).
 """
 import asyncio
 import logging
@@ -27,16 +32,17 @@ from strands.agent.conversation_manager import (
 from strands.models.openai_responses import OpenAIResponsesModel
 from strands_tools import tavily
 
-from web_fetch import UrlCollector, web_tools
+from web_fetch import web_tools
 
 import agent_settings as agents_cfg
+import ww
 from progress import emit as _emit, set_progress_queue  # noqa: F401 (re-exported for runtime)
-from tool_trace import ToolTracer, summarise_args
+from tool_trace import summarise_args
 
 log = logging.getLogger("atlas.agent.research")
 
 MAX_SUBAGENTS = 6
-SUBAGENT_TIMEOUT = 300    # seconds, per subagent
+SUBAGENT_TIMEOUT = 300    # seconds, per subagent (the researcher's timeout in ww.py)
 MAX_SUMMARY_CHARS = 4000  # per researcher, when echoing summaries to the UI
 
 # Web pages and search results are enormous, and a researcher that fetches a
@@ -51,8 +57,8 @@ COMPRESSION_THRESHOLD = 0.6
 # is not fatal — Strands classifies 429s as throttling and retries with
 # exponential backoff — so this trades wall-clock time against backoff stalls
 # rather than preventing failures. Lower it if runs feel like they are stalling.
+# The researcher's max_concurrent in Atlas's Woodwork project (ww.py).
 MAX_CONCURRENT = int(os.getenv("RESEARCH_MAX_CONCURRENT", "5"))
-_slots = asyncio.Semaphore(MAX_CONCURRENT)
 
 RESEARCHER_PROMPT = """You are a research specialist working as part of a team. \
 You have been given one specific area to investigate. Other specialists are \
@@ -104,19 +110,27 @@ def _subagent_model() -> OpenAIResponsesModel:
     )
 
 
-def _activity_tracer(index: int) -> ToolTracer:
-    """Report a researcher's tool calls live, tagged with which researcher it is."""
-    return ToolTracer(
-        emit=_emit,
-        build=lambda *, tool_use_id, name, args, status, output: {
-            "type": "research_activity",
-            "index": index,
-            "tool": name,
-            "detail": summarise_args(args),
-            "status": status,
-        },
+def _activity(index: int):
+    """A researcher's tool calls, live, tagged with which researcher it is."""
+    return lambda *, tool_use_id, name, args, status, output: {
+        "type": "research_activity",
+        "index": index,
+        "tool": name,
+        "detail": summarise_args(args),
+        "status": status,
+    }
+
+
+def researcher_prompt(objective: str, context: str, cfg: dict) -> str:
+    """The Agents page may have its own prompt for researchers."""
+    return agents_cfg.fill(
+        (cfg.get("prompt") or "").strip() or RESEARCHER_PROMPT,
+        {"objective": objective, "context": f"Shared context for the wider task:\n{context}" if context else ""},
+        required=("objective", "context"),
     )
 
+
+BEGIN = "Begin your research now, then write your summary."
 
 SOURCE_RE = re.compile(r"https?://[^\s<>\)\]\"']+")
 
@@ -145,16 +159,12 @@ def _extract_sources(summary: str) -> list[str]:
 async def _attempt(index: int, objective: str, context: str, retry: bool) -> str:
     """One pass at an objective. Raises on failure."""
     cfg = agents_cfg.settings("researcher")
-    # The Agents page may have its own prompt for researchers.
-    prompt = agents_cfg.fill(
-        (cfg.get("prompt") or "").strip() or RESEARCHER_PROMPT,
-        {"objective": objective, "context": f"Shared context for the wider task:\n{context}" if context else ""},
-        required=("objective", "context"),
-    )
+    prompt = researcher_prompt(objective, context, cfg)
     # Open web tools, or the safer read-only pair (Assistant settings), less
     # any switched off on the Agents page.
     tools = agents_cfg.allowed([tavily.tavily_search, *web_tools(include_extract=True)], cfg)
     prompt, tools = agents_cfg.with_skills(prompt, tools, cfg)
+    ir = ww.project()
     agent = Agent(
         model=_subagent_model(),
         system_prompt=prompt + (RETRY_NOTE if retry else ""),
@@ -168,14 +178,14 @@ async def _attempt(index: int, objective: str, context: str, retry: bool) -> str
                 compression_threshold=COMPRESSION_THRESHOLD,
             ),
         ),
-        hooks=[_activity_tracer(index), UrlCollector()],
+        hooks=[ww.hooks("researcher", label="Researcher", trace=_activity(index), ir=ir)],
         callback_handler=None,
         name=f"researcher-{index + 1}{'-retry' if retry else ''}",
     )
-    async with _slots:
+    async with ww.limit(ir, "researcher"):
         result = await asyncio.wait_for(
-            agent.invoke_async("Begin your research now, then write your summary."),
-            timeout=SUBAGENT_TIMEOUT,
+            agent.invoke_async(BEGIN),
+            timeout=ir.agents["researcher"].timeout,
         )
     return str(result)
 

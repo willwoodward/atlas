@@ -7,25 +7,22 @@ agents, a model and reasoning effort (blank = the default), a prompt
 
   on   use it freely
   ask  check with the user first. In a chat that's an approve card
-       (questions.request_approval); in a routine the dashboard turns the call
-       into a suggestion in the inbox (X-Atlas-Ask on the MCP connection).
+       (questions.request_approval, asked by Woodwork's `ask`: see ww.py); in a
+       routine the dashboard turns the call into a suggestion in the inbox
+       (X-Atlas-Ask on the MCP connection).
   off  the tool isn't given to the agent at all
 
 The settings for the current run are held in a context variable, so the
 researchers and the coder (started from inside a tool call) see them too.
 """
 import contextvars
-import json
 import logging
 import os
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from strands import Agent, tool
-from strands.hooks import BeforeToolCallEvent, HookProvider, HookRegistry
 from strands.models.openai_responses import OpenAIResponsesModel
-
-from questions import request_approval
 
 log = logging.getLogger("atlas.agent.settings")
 
@@ -52,8 +49,13 @@ def settings(agent_id: str) -> dict:
     return (_settings.get() or {}).get(agent_id) or {}
 
 
-def custom_agents() -> list[dict]:
-    return [a for a in (_settings.get() or {}).get("custom", []) if isinstance(a, dict) and a.get("id")]
+def all_settings() -> dict:
+    return _settings.get() or {}
+
+
+def custom_agents(agents: dict | None = None) -> list[dict]:
+    agents = all_settings() if agents is None else agents
+    return [a for a in agents.get("custom", []) if isinstance(a, dict) and a.get("id")]
 
 
 # How deep handing work on can go: you → an agent → its subagent, no further,
@@ -61,14 +63,14 @@ def custom_agents() -> list[dict]:
 MAX_DEPTH = 2
 
 
-def subagents_for(cfg: dict, agent_id: str = "atlas") -> list[str]:
+def subagents_for(cfg: dict, agent_id: str = "atlas", customs: list[dict] | None = None) -> list[str]:
     """Who this agent can hand work to (resolved by the API). Without
     settings at all, Atlas keeps its old team: researchers, coder, and any
     agents of yours."""
     if "subagents" in cfg:
         return list(cfg.get("subagents") or [])
     if agent_id == "atlas":
-        return ["researcher", "coder", *[a["id"] for a in custom_agents()]]
+        return ["researcher", "coder", *[a["id"] for a in (custom_agents() if customs is None else customs)]]
     return []
 
 
@@ -92,6 +94,16 @@ def policy(cfg: dict, name: str, default: str = "on") -> str:
 def allowed(tools: list, cfg: dict, default: str = "on") -> list:
     """The tools minus the ones switched off."""
     return [t for t in tools if policy(cfg, tool_name(t), default) != "off"]
+
+
+def ask_names(cfg: dict) -> set[str]:
+    """Tools to check with the user before they run (the logical web_read
+    standing for each of its tools). ww.py turns these into an `ask` pipe."""
+    out = set(ALWAYS_ASK)
+    for t, p in (cfg.get("tools") or {}).items():
+        if p == "ask":
+            out |= {t} | {name for name, logical in LOGICAL.items() if logical == t}
+    return out
 
 
 def ask_lists(cfg: dict, default: str = "on", names=()) -> tuple[list[str], list[str]]:
@@ -172,52 +184,6 @@ def with_skills(prompt: str, tools: list, cfg: dict) -> tuple[str, list]:
     return prompt + skills_section(skills), [*tools, load_skill_tool(skills)]
 
 
-# ── Asking first ─────────────────────────────────────────────────────────────
-
-class ApprovalHook(HookProvider):
-    """Before a tool set to "ask" runs, ask the user. No means the call is
-    cancelled and the agent hears why.
-
-    In a background run nobody is there to ask: dashboard tools are turned
-    into inbox suggestions by the dashboard itself, and anything else set to
-    "ask" is refused.
-    """
-
-    def __init__(self, cfg: dict, agent: str = "Atlas", default: str = "on", dashboard: set | None = None):
-        self.cfg, self.agent, self.default = cfg, agent, default
-        self.dashboard = dashboard or set()
-
-    def register_hooks(self, registry: HookRegistry, **kwargs) -> None:
-        registry.add_callback(BeforeToolCallEvent, self._before)
-
-    def needs_asking(self, name: str) -> bool:
-        return name in ALWAYS_ASK or policy(self.cfg, name, self.default) == "ask"
-
-    async def _before(self, event: BeforeToolCallEvent) -> None:
-        use = event.tool_use or {}
-        name = use.get("name") or ""
-        if not self.needs_asking(name):
-            return
-        if in_background():
-            if name not in self.dashboard:
-                event.cancel_tool = (f"{name} needs the user's approval, and this is a background run with "
-                                     "nobody to ask. Don't use it; mention in your summary what you would have done.")
-            return
-        args = use.get("input")
-        if isinstance(args, str):
-            try:
-                args = json.loads(args)
-            except ValueError:
-                args = {"input": args}
-        ok = await request_approval(name, args or {}, self.agent)
-        if ok is None:
-            event.cancel_tool = (f"{name} needs the user's approval and they didn't answer. "
-                                 "Don't do it; say what you would have done.")
-        elif not ok:
-            event.cancel_tool = (f"The user said no to {name} with these arguments. Don't try it again "
-                                 "unless they ask; check what they'd prefer instead.")
-
-
 # ── The user's own agents ────────────────────────────────────────────────────
 
 CHAT_FRAME = """You are {name}, one of the agents {user} has set up in Atlas, \
@@ -241,7 +207,8 @@ def ask_agent_tool(user: str, mcp_factory, extra_tools, timezone: str, hooks_fac
     allowed_ids, by default all of them).
 
     mcp_factory(agent) opens an MCP client with that agent's policies;
-    extra_tools() is the web tools; hooks_factory(agent_name) the tracers;
+    extra_tools() is the web tools; hooks_factory(agent, dashboard) its
+    Woodwork hooks (progress in the chat, asking first: runtime.py);
     team_factory(agent, depth) the agent's own subagent tools, if it has any.
     """
     agents = [a for a in custom_agents() if allowed_ids is None or a["id"] in allowed_ids]
@@ -269,6 +236,7 @@ def ask_agent_tool(user: str, mcp_factory, extra_tools, timezone: str, hooks_fac
         client, tools = None, []
         try:
             client, tools = await mcp_factory(a)
+            dashboard = {tool_name(t) for t in tools}
         except Exception:
             log.exception("Could not open tools for %s", a["name"])
             return {"error": "Couldn't reach Atlas data for that agent."}
@@ -282,8 +250,7 @@ def ask_agent_tool(user: str, mcp_factory, extra_tools, timezone: str, hooks_fac
                 model=build_model(a, max_tokens=8192),
                 system_prompt=prompt,
                 tools=tools,
-                hooks=[*hooks_factory(a["name"]),
-                       ApprovalHook(a, a["name"], default="off", dashboard={tool_name(t) for t in tools})],
+                hooks=hooks_factory(a, dashboard),
                 callback_handler=None,
                 name=f"agent-{a['id']}",
             )

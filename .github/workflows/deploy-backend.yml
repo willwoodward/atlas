@@ -10,12 +10,30 @@ on:
       - 'docker-compose.yml'
       - 'Caddyfile'
       - '.github/workflows/deploy-backend.yml'
+  # After pushing only Woodwork: Actions → Deploy backend → Run workflow, to pick it up.
+  workflow_dispatch:
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
 
     steps:
+      # Woodwork is private and its wheel isn't committed: build it here, copy it over.
+      - uses: actions/checkout@v4
+        with:
+          repository: willwoodward/woodwork
+          ref: main
+          token: ${{ secrets.WOODWORK_TOKEN }}
+          path: woodwork
+      - run: pip wheel --no-deps -w wheels woodwork/packages/woodwork
+      - name: Copy the Woodwork wheel
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.DO_HOST }}
+          username: ${{ secrets.DO_USER }}
+          key: ${{ secrets.DO_SSH_KEY }}
+          source: wheels/*.whl
+          target: ~/atlas/agent
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1
         with:

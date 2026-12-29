@@ -5,6 +5,11 @@ The MCP session is opened per request. Strands' MCPClient runs its own backgroun
 event loop in a thread and exposes blocking start/list_tools/stop calls, so those
 are pushed to a worker thread to keep the FastAPI event loop free. Actual tool
 invocation during the run goes through the async path, so it does not block.
+
+The agent itself runs on a thread with its own event loop. Its Woodwork
+handlers (ww.py) run as it goes, and one that asks the user (a tool set to
+"ask") holds the agent until they answer: on FastAPI's loop that would hold
+every request. Its output comes back through the run's queue.
 """
 import asyncio
 import logging
@@ -21,11 +26,12 @@ from strands_tools import tavily
 import agent_settings as agents_cfg
 import workflows
 from coding import CODING_ENABLED, delegate_coding
-from progress import set_progress_queue
+import ww
+from progress import emitter, set_progress_queue
 from questions import ask_user, set_run_id
 from research import delegate_research
-from tool_trace import ToolTracer, pretty_args
-from web_fetch import UrlCollector, begin_run, web_tools
+from tool_trace import pretty_args
+from web_fetch import begin_run, web_tools
 
 log = logging.getLogger("atlas.agent")
 
@@ -100,7 +106,7 @@ def team_tools(cfg: dict, agent_id: str, depth: int, user_name: str, opener) -> 
     customs = [x for x in subs if agents_cfg.custom_by_id(x)]
     if customs and depth < agents_cfg.MAX_DEPTH:
         out.append(agents_cfg.ask_agent_tool(
-            user_name, opener, web_tools, TIMEZONE, _agent_tracers, allowed_ids=customs,
+            user_name, opener, web_tools, TIMEZONE, _agent_hooks, allowed_ids=customs,
             team_factory=lambda a, d: team_tools(a, a["id"], d, user_name, opener), depth=depth))
     return out
 
@@ -343,13 +349,20 @@ async def _open_for_agent(a: dict, run_id: str | None, approval: str | None, nam
     return client, await asyncio.to_thread(client.list_tools_sync)
 
 
-def _agent_tracers(agent_name: str) -> list:
-    """Show one of the user's agents' tool calls in the chat, labelled with it."""
-    from progress import emit
-    return [ToolTracer(emit=emit, build=lambda *, tool_use_id, name, args, status, output: {
-        "type": "agent_activity", "agent": agent_name, "tool": name, "status": status,
-        "input": pretty_args(args)[:400],
-    })]
+def _agent_hooks(a: dict, dashboard) -> list:
+    """One of the user's agents: its tool calls in the chat, labelled with it,
+    and its "ask" tools checked with the user."""
+    label = a["name"]
+    return [ww.hooks(ww.name_of(a["id"]), label=label, dashboard=dashboard,
+                     trace=lambda *, tool_use_id, name, args, status, output: {
+                         "type": "agent_activity", "agent": label, "tool": name, "status": status,
+                         "input": pretty_args(args)[:400],
+                     })]
+
+
+def _tool_result(*, tool_use_id, name, args, status, output) -> dict:
+    return {"type": "tool_result", "toolUseId": tool_use_id, "status": status,
+            "input": pretty_args(args), "output": output}
 
 
 def _to_strands(messages: list[dict]) -> list[dict]:
@@ -411,6 +424,9 @@ async def stream_reply(messages: list[dict], user_name: str, run_id: str | None 
         # until the whole team finished.
         queue: asyncio.Queue = asyncio.Queue()
         set_progress_queue(queue)
+        put = emitter()  # from the agent's thread, too
+        # An "ask" tool is approved in the chat (ww.py).
+        ww.set_approver(ww.approver(asyncio.get_running_loop()))
         # Lets ask_user route the answer back to this particular run.
         set_run_id(run_id)
         # Safer web access, if switched on: pages may only be opened once seen —
@@ -434,7 +450,7 @@ async def stream_reply(messages: list[dict], user_name: str, run_id: str | None 
         customs = [x for x in subs if agents_cfg.custom_by_id(x)]
         if customs:
             own.append(agents_cfg.ask_agent_tool(
-                user_name, opener, web_tools, TIMEZONE, _agent_tracers, allowed_ids=customs,
+                user_name, opener, web_tools, TIMEZONE, _agent_hooks, allowed_ids=customs,
                 team_factory=lambda a, d: team_tools(a, a["id"], d, user_name, opener), depth=0))
         # Handing work on is decided by subagents; tool policies cover the rest.
         team = {"delegate_research", "delegate_coding", "ask_agent"}
@@ -447,17 +463,10 @@ async def stream_reply(messages: list[dict], user_name: str, run_id: str | None 
             system_prompt=system_prompt,
             tools=all_tools,
             messages=prior,
-            hooks=[agents_cfg.ApprovalHook(cfg, me["name"] if me else "Atlas", default=default_policy,
-                                           dashboard={agents_cfg.tool_name(t) for t in tools}), ToolTracer(
-                emit=queue.put_nowait,
-                build=lambda *, tool_use_id, name, args, status, output: ("progress", {
-                    "type": "tool_result",
-                    "toolUseId": tool_use_id,
-                    "status": status,
-                    "input": pretty_args(args),
-                    "output": output,
-                }),
-            ), UrlCollector()],
+            # Atlas's handlers (ww.py): tool results in the chat, URLs for
+            # safer web access, and asking before "ask" tools.
+            hooks=[ww.hooks(ww.name_of(who), label=me["name"] if me else "Atlas", trace=_tool_result,
+                            dashboard={agents_cfg.tool_name(t) for t in tools})],
             callback_handler=None,
         )
 
@@ -466,7 +475,7 @@ async def stream_reply(messages: list[dict], user_name: str, run_id: str | None 
             try:
                 async for event in agent.stream_async(prompt):
                     if "data" in event:
-                        queue.put_nowait(("token", event["data"]))
+                        put(("token", event["data"]))
 
                     tool = event.get("current_tool_use") or {}
                     # Dedupe on toolUseId — the name streams in on every delta, but
@@ -474,18 +483,19 @@ async def stream_reply(messages: list[dict], user_name: str, run_id: str | None 
                     key, name = tool.get("toolUseId"), tool.get("name")
                     if name and key and key not in announced:
                         announced.add(key)
-                        queue.put_nowait(("progress", {
+                        put(("progress", {
                             "type": "tool", "name": name, "toolUseId": key,
                         }))
-                    # Arguments and results arrive via the AfterToolCall hook, not
-                    # here — see tool_trace.ToolTracer.
+                    # Arguments and results arrive from the trace handler, not
+                    # here — see ww.py.
             except Exception as exc:
                 log.exception("Agent run failed")
-                queue.put_nowait(("error", str(exc) or "The assistant hit an error."))
+                put(("error", str(exc) or "The assistant hit an error."))
             finally:
-                queue.put_nowait(DONE)
+                put(DONE)
 
-        pump_task = asyncio.create_task(pump())
+        # On its own thread and loop: see the module docstring.
+        worker = asyncio.ensure_future(asyncio.to_thread(asyncio.run, pump()))
         try:
             while True:
                 item = await queue.get()
@@ -496,7 +506,8 @@ async def stream_reply(messages: list[dict], user_name: str, run_id: str | None 
                 else:
                     yield ("progress", item)  # research_plan / research_done
         finally:
-            pump_task.cancel()
+            if not worker.done() and hasattr(agent, "cancel"):
+                agent.cancel()  # the chat went away
     except Exception as exc:
         log.exception("Agent run failed")
         yield ("error", str(exc) or "The assistant hit an error.")

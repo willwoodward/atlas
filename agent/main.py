@@ -6,14 +6,16 @@ the only way in is the FastAPI backend's /assistant proxy, which requires the
 same Google-OAuth-issued JWT as the rest of the API. This service re-checks that
 JWT independently (see auth.py).
 """
+import asyncio
 import json
 import logging
 from typing import Literal
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+import background
 from auth import get_current_user
 from questions import cancel_run, deliver
 from runtime import MODEL_ID, stream_reply
@@ -123,3 +125,61 @@ async def answer(run_id: str, req: AnswerRequest, user: dict = Depends(get_curre
     """
     delivered = deliver(run_id, req.question_id, req.answer)
     return {"delivered": delivered}
+
+
+# ── Background research (background.py) ──────────────────────────────────────
+
+class ResearchRequest(BaseModel):
+    objective: str = Field(..., min_length=1, max_length=4000)
+    context: str = Field("", max_length=20_000)
+    safe_web: bool = False
+    agents: dict | None = None
+
+
+class ResearchAnswer(BaseModel):
+    question: int  # the ask event's seq
+    approve: bool
+
+
+def _found(session_id: str, fn, *args):
+    try:
+        return fn(session_id, *args)
+    except KeyError:
+        raise HTTPException(404, "No such research task.") from None
+    except background.sessions.SessionError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@app.post("/research")
+async def start_research(req: ResearchRequest, user: dict = Depends(get_current_user)):
+    """Start a research task in the background, as a Woodwork session."""
+    session_id = await asyncio.to_thread(background.start, req.objective, req.context, req.agents, req.safe_web)
+    return {"id": session_id}
+
+
+@app.get("/research/{session_id}")
+async def research_status(session_id: str, after: int = -1, user: dict = Depends(get_current_user)):
+    """Status, events after `after`, questions waiting, and the result when done."""
+    return _found(session_id, background.view, after)
+
+
+@app.get("/research/{session_id}/events")
+async def research_events(session_id: str, after: int = -1, user: dict = Depends(get_current_user)):
+    """The task's events as SSE, until it stops."""
+    _found(session_id, background.view)
+    events = (f"data: {json.dumps(e)}\n\n" for e in background.follow(session_id, after))
+    return StreamingResponse(events, media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/research/{session_id}/answer")
+async def research_answer(session_id: str, req: ResearchAnswer, user: dict = Depends(get_current_user)):
+    """Approve or refuse the tool call a task is waiting on."""
+    await asyncio.to_thread(_found, session_id, background.answer, req.question, req.approve)
+    return {"ok": True}
+
+
+@app.delete("/research/{session_id}")
+async def research_stop(session_id: str, user: dict = Depends(get_current_user)):
+    await asyncio.to_thread(_found, session_id, background.stop)
+    return {"ok": True}

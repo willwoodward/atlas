@@ -22,6 +22,10 @@ backend/.env.production
 secrets/
 *.bak-*
 
+# Woodwork, built from its private repo: locally by hand, in CI and deploys by the
+# workflows (see agent/requirements.txt). Never committed.
+agent/wheels/
+
 # Local SQLite data volume
 data/
 

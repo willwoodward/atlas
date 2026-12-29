@@ -20,7 +20,9 @@ With it off, the assistant has http_request as before: any method, any URL.
 
 Per-run state (the switch and the allowed set) lives in contextvars, like
 progress.py's queue: Strands copies context into the tasks it runs tools in,
-so research subagents see the same values.
+so research subagents see the same values. A background session runs in a
+context of its own, so it gets tools bound to its set (bound_tools). URLs in
+search results and opened pages are added by the collect-urls handler (ww.py).
 """
 import asyncio
 import contextvars
@@ -32,7 +34,6 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 from strands import tool
-from strands.hooks import AfterToolCallEvent, HookProvider, HookRegistry
 
 MAX_BYTES = 2_000_000
 MAX_CHARS = 20_000
@@ -67,8 +68,16 @@ def begin_run(texts=(), safe: bool = False) -> set:
     return allowed
 
 
+def allowed_set() -> set | None:
+    """This run's set of URLs that may be opened (None outside a run)."""
+    return _allowed.get()
+
+
 def allow_urls_in(text: str) -> None:
-    allowed = _allowed.get()
+    allow_urls_into(_allowed.get(), text)
+
+
+def allow_urls_into(allowed: set | None, text: str) -> None:
     if allowed is None or not text:
         return
     for u in URL_RE.findall(text):
@@ -181,26 +190,41 @@ async def extract_pages(urls: list[str], extract_depth: str = "basic") -> dict:
     return result
 
 
-class UrlCollector(HookProvider):
-    """Adds URLs from search results and opened pages to the run's allowed set."""
-
-    def register_hooks(self, registry: HookRegistry, **kwargs) -> None:
-        registry.add_callback(AfterToolCallEvent, self._after)
-
-    def _after(self, event: AfterToolCallEvent) -> None:
-        name = (event.tool_use or {}).get("name")
-        if name not in URL_SOURCES or event.exception:
-            return
-        for block in (event.result or {}).get("content") or []:
-            if isinstance(block, dict):
-                allow_urls_in(block.get("text") or "")
-                if "json" in block:
-                    allow_urls_in(str(block["json"]))
-
-
 def web_tools(include_extract: bool = False) -> list:
     """The web-reading tools for this run: the safer pair, or the open ones."""
     from strands_tools import http_request, tavily
     if safe_mode():
         return [extract_pages, fetch_page] if include_extract else [fetch_page]
     return [tavily.tavily_extract, http_request.http_request] if include_extract else [http_request.http_request]
+
+
+def bound_tools(allowed: set) -> list:
+    """The safer pair, reading and filling `allowed` whatever context they run
+    in: for a background session, which doesn't share the request's context."""
+
+    def scoped():
+        _safe.set(True)
+        _allowed.set(allowed)
+
+    @tool(name="fetch_page", description=fetch_page.tool_spec["description"])
+    async def fetch(url: str) -> str:
+        """Read a web page as text.
+
+        Args:
+            url: The page's address, exactly as it appeared.
+        """
+        scoped()
+        return await fetch_page._tool_func(url)
+
+    @tool(name="extract_pages", description=extract_pages.tool_spec["description"])
+    async def extract(urls: list[str], extract_depth: str = "basic") -> dict:
+        """Read several pages at once.
+
+        Args:
+            urls: The pages' addresses, exactly as they appeared.
+            extract_depth: "basic" or "advanced".
+        """
+        scoped()
+        return await extract_pages._tool_func(urls, extract_depth)
+
+    return [extract, fetch]

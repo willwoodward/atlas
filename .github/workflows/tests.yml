@@ -74,6 +74,14 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: agent/requirements-dev.txt
+      # Woodwork is private and its wheel isn't committed: build it from its repo.
+      - uses: actions/checkout@v4
+        with:
+          repository: willwoodward/woodwork
+          ref: main
+          token: ${{ secrets.WOODWORK_TOKEN }}
+          path: .woodwork-src
+      - run: pip wheel --no-deps -w agent/wheels .woodwork-src/packages/woodwork
       - run: pip install -r requirements-dev.txt
         working-directory: agent
       # These are the guards that keep the agent off main — protected branches,

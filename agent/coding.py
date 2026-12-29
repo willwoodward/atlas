@@ -6,7 +6,8 @@ at runtime what work to hand off rather than choosing from a fixed roster. The
 differences are all consequences of code being stateful where research is not.
 
 Sequential, not concurrent. Two coding agents on 1 vCPU sharing one workspace
-would thrash and could edit the same tree. `_slot` enforces one at a time.
+would thrash and could edit the same tree. The coder's `max_concurrent: 1` in
+Atlas's Woodwork project (ww.py) enforces one at a time.
 
 The split that matters: this module and workspace.py run in the agent container
 and own every git operation; the sandbox container owns the filesystem and the
@@ -36,10 +37,11 @@ from strands.models.openai_responses import OpenAIResponsesModel
 
 import workspace
 import agent_settings as agents_cfg
+import ww
 from progress import emit as _emit
 from questions import ask_user
 from sandbox_client import build_sandbox
-from tool_trace import ToolTracer, summarise_args
+from tool_trace import summarise_args
 
 log = logging.getLogger("atlas.agent.coding")
 
@@ -51,14 +53,11 @@ log = logging.getLogger("atlas.agent.coding")
 # the credential that makes pushing possible.
 CODING_ENABLED = os.getenv("ATLAS_AGENT_CODING", "off").strip().lower() in ("on", "1", "true", "yes")
 
-CODING_TIMEOUT = int(os.getenv("CODING_TIMEOUT", "1800"))  # 30 min, whole task
+CODING_TIMEOUT = int(os.getenv("CODING_TIMEOUT", "1800"))  # 30 min, whole task (the coder's timeout)
 CONTEXT_WINDOW_MESSAGES = 40   # source files are large; fewer turns fit than in research
 COMPRESSION_THRESHOLD = 0.6
 MAX_SUMMARY_CHARS = 6000
 MAX_FEEDBACK_CHARS = 20000  # a long review thread must not crowd out the code
-
-# One at a time. See module docstring.
-_slot = asyncio.Semaphore(1)
 
 CODER_PROMPT = """You are a software engineer working in an isolated sandbox on \
 a checkout of {repo}, on branch `{branch}`.
@@ -320,16 +319,8 @@ def _commit_tool(repo: str):
     return commit_work
 
 
-def _tracer() -> ToolTracer:
-    return ToolTracer(
-        emit=_emit,
-        build=lambda *, tool_use_id, name, args, status, output: {
-            "type": "coding_activity",
-            "tool": name,
-            "detail": summarise_args(args),
-            "status": status,
-        },
-    )
+def _activity(*, tool_use_id, name, args, status, output) -> dict:
+    return {"type": "coding_activity", "tool": name, "detail": summarise_args(args), "status": status}
 
 
 @tool
@@ -372,7 +363,8 @@ async def delegate_coding(repo: str, task: str, context: str = "", pr_number: in
     if not (repo or "").strip() or not (task or "").strip():
         return {"error": "Both a repository and a task description are required."}
 
-    async with _slot:
+    ir = ww.project()
+    async with ww.limit(ir, "coder"):  # one at a time: see module docstring
         revising = bool(pr_number)
         pr: dict = {}
         mode_note, feedback_block = "", ""
@@ -433,7 +425,7 @@ async def delegate_coding(repo: str, task: str, context: str = "", pr_number: in
                     compression_threshold=COMPRESSION_THRESHOLD,
                 ),
             ),
-            hooks=[_tracer()],
+            hooks=[ww.hooks("coder", label="The coder", trace=_activity, ir=ir)],
             callback_handler=None,
             name=f"coder-{branch}",
         )
@@ -442,7 +434,7 @@ async def delegate_coding(repo: str, task: str, context: str = "", pr_number: in
         try:
             result = await asyncio.wait_for(
                 agent.invoke_async("Begin. Explore the codebase first, then make your change."),
-                timeout=CODING_TIMEOUT,
+                timeout=ir.agents["coder"].timeout,
             )
             summary = str(result)
         except asyncio.TimeoutError:

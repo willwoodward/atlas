@@ -11,6 +11,8 @@ os.environ.setdefault("OPENAI_API_KEY", "test-key")
 
 import agent_settings as s
 import questions
+import ww
+from woodwork.adapters.strands import WoodworkHooks
 
 
 class FakeTool:
@@ -94,8 +96,10 @@ class TestSkills:
 
 
 class _Event:
+    """What Strands hands Woodwork's hooks before a tool runs."""
+
     def __init__(self, name, args):
-        self.tool_use = {"name": name, "input": args}
+        self.tool_use = {"name": name, "input": args, "toolUseId": "t1"}
         self.cancel_tool = False
 
 
@@ -111,51 +115,68 @@ def queue():
     s.set_settings(None)
 
 
+def _hooks(cfg, **kw):
+    """The chat agent's Woodwork hooks (ww.py), approving in the chat."""
+    ww.set_approver(ww.approver(asyncio.get_running_loop()))
+    return ww.hooks("atlas", ir=ww.project({"atlas": cfg}), **kw)
+
+
+def _before(hooks, ev):
+    """Woodwork's before_tool, on the agent's own thread as in a real run."""
+    return asyncio.create_task(asyncio.to_thread(hooks._before_tool, ev))
+
+
 class TestAskFirst:
+    """A tool set to "ask" returns Woodwork's ask (D9); in a chat that's an approve card."""
+
+    async def test_the_policy_is_an_ask_pipe(self):
+        ir = ww.project({"atlas": {"tools": {"delete_todo": "ask", "web_read": "ask", "add_todo": "on"}}})
+        pipe = ir.handlers["ask-atlas"]
+        assert pipe.kind == "pipe" and pipe.on == "before_tool" and "ask" in pipe.uses
+        assert {"delete_todo", "http_request", "fetch_page", *s.ALWAYS_ASK} <= set(pipe.match.split("|"))
+        assert "add_todo" not in pipe.match.split("|")
+
     async def test_an_ask_tool_waits_for_approval(self, queue):
         questions.set_run_id("run-1")
-        hook = s.ApprovalHook({"tools": {"delete_todo": "ask"}})
         ev = _Event("delete_todo", {"id": "t1"})
-        task = asyncio.create_task(hook._before(ev))
-        await asyncio.sleep(0.01)
-        q = queue.get_nowait()
+        task = _before(_hooks({"tools": {"delete_todo": "ask"}}), ev)
+        q = await asyncio.wait_for(queue.get(), 2)
         assert q["kind"] == "approval" and q["tool"] == "delete_todo" and q["input"] == {"id": "t1"}
-        assert q["options"] == ["Approve", "Reject"] and not task.done()
+        assert q["options"] == ["Approve", "Reject"] and q["agent"] == "Atlas" and not task.done()
         questions.deliver("run-1", q["questionId"], "Approve")
-        await task
+        await asyncio.wait_for(task, 2)
         assert ev.cancel_tool is False
 
     async def test_no_cancels_the_call(self, queue):
         questions.set_run_id("run-1")
-        hook = s.ApprovalHook({"tools": {"delete_todo": "ask"}})
         ev = _Event("delete_todo", {"id": "t1"})
-        task = asyncio.create_task(hook._before(ev))
-        await asyncio.sleep(0.01)
-        questions.deliver("run-1", queue.get_nowait()["questionId"], "Reject")
-        await task
-        assert "said no" in ev.cancel_tool
+        task = _before(_hooks({"tools": {"delete_todo": "ask"}}), ev)
+        questions.deliver("run-1", (await asyncio.wait_for(queue.get(), 2))["questionId"], "Reject")
+        await asyncio.wait_for(task, 2)
+        assert "not approved" in ev.cancel_tool
 
     async def test_on_tools_dont_ask(self, queue):
         ev = _Event("list_todos", {})
-        await s.ApprovalHook({})._before(ev)
+        await _before(_hooks({}), ev)
         assert ev.cancel_tool is False and queue.empty()
 
     async def test_changing_agents_always_asks(self, queue):
         questions.set_run_id("run-1")
         ev = _Event("update_agent", {"id": "atlas", "tools": {"delete_todo": "on"}})
-        task = asyncio.create_task(s.ApprovalHook({"tools": {"update_agent": "on"}})._before(ev))
-        await asyncio.sleep(0.01)
-        assert queue.get_nowait()["tool"] == "update_agent"
-        task.cancel()
+        task = _before(_hooks({"tools": {"update_agent": "on"}}), ev)
+        assert (await asyncio.wait_for(queue.get(), 2))["tool"] == "update_agent"
+        questions.cancel_run("run-1")   # the chat went away: nobody answers
+        await asyncio.wait_for(task, 2)
+        assert "no one to ask" in ev.cancel_tool
 
     async def test_in_the_background_dashboard_tools_go_to_the_inbox(self, queue):
         s.set_settings({}, background=True)
-        hook = s.ApprovalHook({"tools": {"add_todo": "ask", "delegate_coding": "ask"}}, dashboard={"add_todo"})
+        hooks = _hooks({"tools": {"add_todo": "ask", "delegate_coding": "ask"}}, dashboard={"add_todo"})
         mcp = _Event("add_todo", {"text": "x"})
-        await hook._before(mcp)
+        await _before(hooks, mcp)
         assert mcp.cancel_tool is False and queue.empty()   # the dashboard makes it a suggestion
         local = _Event("delegate_coding", {"repo": "r"})
-        await hook._before(local)
+        await _before(hooks, local)
         assert "background run" in local.cancel_tool
 
 
@@ -219,7 +240,9 @@ class TestRuntimeWiring:
         assert {"list_todos", "add_todo", "load_skill", "ask_agent"} <= set(tools)
         assert "- Trips: Planning trips" in seen["system_prompt"]
         assert seen["model"].config["model_id"] == "gpt-x"
-        assert any(isinstance(h, s.ApprovalHook) for h in seen["hooks"])
+        [hooks] = seen["hooks"]   # Woodwork's, running Atlas's handlers
+        assert isinstance(hooks, WoodworkHooks) and hooks.agent == "atlas"
+        assert "add_todo" in hooks.project.handlers["ask-atlas"].match.split("|")
         # A chat asks in the chat, so "ask" isn't sent to the dashboard; "off" is.
         assert headers[0]["ask"] is None and headers[0]["off"] == ["delete_todo", "tavily_search"]
         assert ("token", "ok") in events
@@ -258,7 +281,9 @@ class TestYourOwnAgents:
             seen["factory_for"] = a["id"]
             return Client(), [FakeTool("spending_trend"), FakeTool("add_todo"), FakeTool("delete_todo")]
         try:
-            tool = s.ask_agent_tool("Will", factory, lambda: [FakeTool("tavily_search")], "Europe/London", lambda name: [])
+            import runtime
+            tool = s.ask_agent_tool("Will", factory, lambda: [FakeTool("tavily_search")], "Europe/London",
+                                    runtime._agent_hooks)
             assert "analyst: Analyst — Money" in tool.tool_spec["description"]
             out = asyncio.run(tool._tool_func("analyst", "How's my spending?", "Last 30 days"))
         finally:
@@ -267,7 +292,10 @@ class TestYourOwnAgents:
         assert names(seen["tools"]) == ["spending_trend", "add_todo"]   # web and delete_todo weren't switched on
         assert seen["system_prompt"].startswith("You are Analyst") and "Be precise." in seen["system_prompt"]
         assert "Last 30 days" in seen["message"] and seen["stopped"]
-        assert any(isinstance(h, s.ApprovalHook) for h in seen["hooks"])
+        [hooks] = seen["hooks"]
+        assert isinstance(hooks, WoodworkHooks) and hooks.agent == "analyst"
+        assert "add_todo" in hooks.project.handlers["ask-analyst"].match.split("|")
+        assert ww.RUNS[hooks.session.id].dashboard == {"spending_trend", "add_todo", "delete_todo"}
 
     def test_unknown_agent(self, monkeypatch):
         s.set_settings({"custom": [{"id": "analyst", "name": "Analyst"}]})

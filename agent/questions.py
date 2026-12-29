@@ -43,11 +43,14 @@ def set_run_id(run_id: str | None) -> None:
 
 
 def deliver(run_id: str, question_id: str, answer: str) -> bool:
-    """Resolve a waiting question. Returns False if nothing was waiting for it."""
-    future = _pending.get(run_id, {}).get(question_id)
+    """Resolve a waiting question. Returns False if nothing was waiting for it.
+
+    The question may be waiting on another thread's loop (agents run on their
+    own, see runtime.py), so it is resolved there."""
+    future = _pending.get(run_id, {}).pop(question_id, None)
     if future is None or future.done():
         return False
-    future.set_result(answer)
+    future.get_loop().call_soon_threadsafe(lambda: future.done() or future.set_result(answer))
     return True
 
 
@@ -55,7 +58,7 @@ def cancel_run(run_id: str) -> None:
     """Fail every outstanding question for a run that is going away."""
     for future in _pending.pop(run_id, {}).values():
         if not future.done():
-            future.cancel()
+            future.get_loop().call_soon_threadsafe(future.cancel)
 
 
 def pending_count(run_id: str) -> int:

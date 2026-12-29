@@ -9,7 +9,12 @@ subagent can find the queue without it being threaded through every call.
 
 Emitting is best effort. Progress is a nicety; losing an event must never take
 down the run that produced it.
+
+Agents run on their own thread and event loop (runtime.py), and Woodwork runs
+handlers on threads of their own, so emitting is thread-safe: from anywhere but
+the queue's loop, the event is handed to that loop.
 """
+import asyncio
 import contextvars
 import logging
 
@@ -20,14 +25,38 @@ _progress: contextvars.ContextVar = contextvars.ContextVar("atlas_progress", def
 
 def set_progress_queue(queue) -> None:
     """Called by the runtime before a run, once the queue exists."""
-    _progress.set(queue)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    _progress.set((queue, loop) if queue is not None else None)
+
+
+def emitter():
+    """emit, bound to this run's queue, for code that runs outside its context."""
+    target = _progress.get()
+    return lambda event: _put(target, event)
 
 
 def emit(event: dict) -> None:
-    queue = _progress.get()
-    if queue is None:
+    _put(_progress.get(), event)
+
+
+def _put(target, event: dict) -> None:
+    if target is None:
         return
+    queue, loop = target
     try:
-        queue.put_nowait(event)
+        if loop is not None and not _on(loop):
+            loop.call_soon_threadsafe(queue.put_nowait, event)
+        else:
+            queue.put_nowait(event)
     except Exception:  # full or closed — progress is best effort
         log.debug("Could not emit progress", exc_info=True)
+
+
+def _on(loop) -> bool:
+    try:
+        return asyncio.get_running_loop() is loop
+    except RuntimeError:
+        return False

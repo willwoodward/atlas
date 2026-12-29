@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 import web_fetch
-from web_fetch import UrlCollector, begin_run, extract_pages, fetch_page, is_allowed, normalise, web_tools
+from web_fetch import begin_run, extract_pages, fetch_page, is_allowed, normalise, web_tools
 
 fetch = getattr(fetch_page, "_tool_func", None) or fetch_page
 extract = getattr(extract_pages, "_tool_func", None) or extract_pages
@@ -110,16 +110,32 @@ def test_a_redirect_into_the_private_network_is_refused(web):
 
 
 def test_search_results_allow_their_urls():
-    class Event:
-        tool_use = {"name": "tavily_search"}
-        exception = None
-        result = {"content": [{"text": '{"results": [{"url": "https://news.example/story-1"}]}'}]}
+    """The collect-urls handler (ww.py), on a search's result."""
+    import ww
+    from woodwork.testing import event
 
     async def go():
         begin_run([], safe=True)
-        UrlCollector()._after(Event())
+        hooks = ww.hooks("atlas", ir=ww.project({}))
+        e = event("after_tool", tool="tavily_search", output='{"results": [{"url": "https://news.example/story-1"}]}')
+        ww.collect_urls(e.model_copy(update={"session": hooks.session}))
         return is_allowed("https://news.example/story-1"), is_allowed("https://news.example/story-2")
     assert run(go()) == (True, False)
+
+
+def test_a_background_session_s_tools_use_their_own_set(web):
+    """bound_tools work outside the run's context, against the set they were given."""
+    allowed = {normalise("https://example.com/hours")}
+    fetch_bound = next(t for t in web_fetch.bound_tools(allowed) if t.tool_name == "fetch_page")
+
+    async def go():
+        begin_run([], safe=True)   # this context's own set is empty
+        # In a task of its own, as Strands runs tools.
+        text = await asyncio.create_task(fetch_bound._tool_func("https://example.com/hours"))
+        return text, is_allowed("https://example.com/menu")
+    text, menu_here = run(go())
+    assert "Opening hours: 9-5" in text and not menu_here
+    assert normalise("https://example.com/menu") in allowed   # links on the page went to its set
 
 
 def test_extract_only_sends_seen_urls(monkeypatch):

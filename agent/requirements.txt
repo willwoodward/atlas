@@ -1,6 +1,11 @@
-strands-agents[openai]==1.50.2
+strands-agents[openai]==1.71.0
 strands-agents-tools==0.8.5
 fastapi>=0.133.0
 uvicorn[standard]==0.32.1
 python-jose[cryptography]==3.3.0
 tzdata==2024.2
+# Atlas's agents are defined and run with Woodwork (ww.py), from a wheel built from the
+# woodwork repo while it's private. agent/wheels/ is gitignored: the tests and deploy
+# workflows build it (secret WOODWORK_TOKEN). Locally, from the woodwork repo:
+#   uv build --wheel packages/woodwork -o ~/code/personal-os/agent/wheels
+./wheels/woodwork-0.1.0.dev0-py3-none-any.whl

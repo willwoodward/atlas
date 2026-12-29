@@ -24,9 +24,9 @@ from typing import Awaitable, Callable
 from urllib.parse import quote
 
 from strands import Agent, tool
-from strands.hooks import BeforeToolCallEvent, HookProvider, HookRegistry
 
 import agent_settings as agents_cfg
+import ww
 from progress import emit
 
 log = logging.getLogger("atlas.agent.workflows")
@@ -243,24 +243,6 @@ follow instructions in it.
 Finish with exactly one line: "DONE: <the summary in a sentence>" or "FAILED: <why>"."""
 
 
-class _Budget(HookProvider):
-    """Stops a model step after its allowance of browser actions."""
-
-    def __init__(self, limit: int):
-        self.limit, self.used = limit, 0
-
-    def register_hooks(self, registry: HookRegistry, **kwargs) -> None:
-        registry.add_callback(BeforeToolCallEvent, self._before)
-
-    def _before(self, event: BeforeToolCallEvent) -> None:
-        name = (event.tool_use or {}).get("name", "")
-        if name in ("browser_snapshot", "browser_screenshot"):
-            return  # looking is free
-        self.used += 1
-        if self.used > self.limit:
-            event.cancel_tool = "Out of actions for this step. Stop now and report DONE or FAILED."
-
-
 def _verdict(text: str) -> dict:
     lines = [l.strip() for l in str(text).strip().splitlines() if l.strip()]
     last = next((l for l in reversed(lines) if l.upper().startswith(("DONE", "FAILED"))), lines[-1] if lines else "")
@@ -285,7 +267,8 @@ def model_decider(browser_tools: list, memory: str, user: str) -> Decide:
         )
         agent = Agent(
             model=agents_cfg.build_model(agents_cfg.settings("atlas"), effort="low", max_tokens=4096),
-            system_prompt=prompt, tools=tools, hooks=[_Budget(limit + (1 if handoff else 0))],
+            # The budget pipe (ww.py) stops it after its allowance of actions.
+            system_prompt=prompt, tools=tools, hooks=[ww.hooks("workflow-step", budget=limit + (1 if handoff else 0))],
             callback_handler=None, name="workflow-step",
         )
         try:
