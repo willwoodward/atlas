@@ -1,5 +1,8 @@
 strands-agents[openai]==1.71.0
 strands-agents-tools==0.8.5
+# The API (backend/) serves MCP with mcp 1.9: a 2.x client opens with server/discover, which
+# it closes the connection on. Keep 1.x until the API moves to 2.x too.
+mcp>=1.23,<2
 fastapi>=0.133.0
 uvicorn[standard]==0.32.1
 python-jose[cryptography]==3.3.0
