@@ -105,7 +105,7 @@ async def browser_player(name: Literal["replay.js", "replay.css"], user: dict = 
 
 
 class Take(BaseModel):
-    kind: str = Field(..., pattern="^(click|type|key|scroll)$")
+    kind: str = Field(..., pattern="^(click|type|key|scroll|return|handoff)$")
     x: float = Field(0, ge=0, le=1)
     y: float = Field(0, ge=-1, le=1)
     text: str = Field("", max_length=500)

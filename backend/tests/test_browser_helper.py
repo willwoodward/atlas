@@ -56,6 +56,7 @@ async def test_round_trip_and_site_notes(link):
         assert first["site"] == "irishrail.ie" and "none yet" in first["site_notes"]
 
         saved = await bh.dispatch("save_site_notes", {"site": "IrishRail.ie", "notes": "Search with All day."}, db)
+        assert (await bh.dispatch("read_site_notes", {"site": "www.irishrail.ie"}, db))["notes"] == "Search with All day."
         assert saved == {"ok": True, "site": "irishrail.ie"}
         again = await bh.dispatch("browser_open", {"url": "https://www.irishrail.ie/"}, db)
         assert again["site_notes"] == "Search with All day."

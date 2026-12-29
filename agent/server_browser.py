@@ -48,7 +48,9 @@ def tools() -> list:
         if _client is None or not _client._is_session_active():
             server = StdioServerParameters(
                 command="woodwork",
-                args=["browser", "mcp", "--view", VIEW],
+                # Closed after 10 minutes unused (the server's memory is small); Atlas's next
+                # browser_open starts it again.
+                args=["browser", "mcp", "--view", VIEW, "--idle", "600"],
                 env={**os.environ, "WOODWORK_HOME": HOME, "WOODWORK_BROWSER_VIEW_TOKEN": TOKEN},
             )
             # One recording per browser: the last browser's goes (they can be megabytes).

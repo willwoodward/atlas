@@ -8,7 +8,7 @@ const EVERY_MS = 1500
  * The page Atlas's browser is on, as it works: the helper's after each action,
  * or the server browser's (agent/server_browser.py). When Atlas hands a page
  * over, you take it over here: tap the picture to click, type, press keys,
- * then Done tells Atlas to carry on.
+ * then Done gives the page back and tells Atlas to carry on.
  */
 export default function BrowserLive({ tools = [], live, last, onDone }) {
   const { token } = useAuth()
@@ -53,6 +53,14 @@ export default function BrowserLive({ tools = [], live, last, onDone }) {
     }).catch(() => null)
     if (!r || !r.ok) setError((await r?.json().catch(() => null))?.detail || "Couldn't reach the browser.")
     refresh()
+    return !!r?.ok
+  }
+
+  // Done: the page goes back to Atlas (the replay again), and Atlas carries on.
+  const done = async () => {
+    if (server) await take({ kind: 'return' })
+    setHanded(false)
+    onDone?.('Done')
   }
 
   const tap = e => {
@@ -62,7 +70,16 @@ export default function BrowserLive({ tools = [], live, last, onDone }) {
 
   const mine = handed && last
   // Watching Atlas work: the server browser's recording, replayed live. Taking over: pictures.
-  if (!mine && browsing && server) return <Replay token={token} live={live} />
+  // Atlas's browser, live. Once it has stopped, the page is yours to take if you want it.
+  if (!mine && browsing && server) return (
+    <>
+      <Replay token={token} live={live} />
+      {last && !live && (
+        <Btn onClick={async () => { if (await take({ kind: 'handoff' })) setHanded(true) }} style={{ marginBottom: 10 }}>Take over the page</Btn>
+      )}
+      {error && <div style={{ fontSize: 12, color: 'var(--accent)' }}>{error}</div>}
+    </>
+  )
   if (!frame) return null
   return (
     <figure style={{ margin: '4px 0 10px', maxWidth: mine ? 420 : 520 }}>
@@ -84,7 +101,7 @@ export default function BrowserLive({ tools = [], live, last, onDone }) {
             <Btn onClick={() => take({ kind: 'key', key: 'Tab' })}>Tab</Btn>
             <Btn onClick={() => take({ kind: 'scroll', y: -0.6 })}>↑</Btn>
             <Btn onClick={() => take({ kind: 'scroll', y: 0.6 })}>↓</Btn>
-            <Btn onClick={() => onDone?.('Done')} style={{ marginLeft: 'auto', borderColor: 'var(--accent)', color: 'var(--accent)' }}>Done</Btn>
+            <Btn onClick={done} style={{ marginLeft: 'auto', borderColor: 'var(--accent)', color: 'var(--accent)' }}>Done</Btn>
           </div>
           {error && <div style={{ fontSize: 12, color: 'var(--accent)' }}>{error}</div>}
         </div>
@@ -124,6 +141,8 @@ function Replay({ token, live }) {
         .then(r => (r.ok ? r.json() : null)).catch(() => null)
       if (stop || !got) return
       if (from >= 0 && got.next < from) { from = -1; replayer?.destroy(); replayer = null; return }  // a new browser
+      // Until there's a page to show, keep asking for the latest one (not the whole recording).
+      if (!replayer && !(got.events || []).some(e => e.type === 4)) return
       from = got.next
       const events = got.events || []
       const start = replayer ? 0 : events.findIndex(e => e.type === 4)
@@ -141,7 +160,11 @@ function Replay({ token, live }) {
       replayer.pause(latest - first)  // the newest moment, not a replay at speed
       fit()
     }
-    const loop = async () => { await tick(); if (!stop && live) timer = setTimeout(loop, 1000) }
+    // A bad batch (or a slow browser) mustn't stop the watching: log it and carry on.
+    const loop = async () => {
+      try { await tick() } catch (e) { console.warn('replay', e) }
+      if (!stop && live) timer = setTimeout(loop, 1000)
+    }
     loop()
     return () => { stop = true; clearTimeout(timer) }
   }, [token, live])

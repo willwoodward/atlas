@@ -89,6 +89,8 @@ const TOOL_LABELS = {
   save_site_notes: 'Saving notes on the site',
   browser_expect: 'Checking the page',
   browser_read: 'Reading a website',
+  read_site_notes: 'Reading its notes on the site',
+  learn_site_notes: 'Writing down what it learned',
   browser_switch: 'Switching browsers',
   list_workflows: 'Checking saved workflows',
   run_workflow: 'Running a saved workflow',

@@ -27,6 +27,7 @@ import agent_settings as agents_cfg
 import workflows
 from coding import CODING_ENABLED, delegate_coding
 import server_browser
+import site_notes
 import ww
 from progress import emitter, set_progress_queue
 from questions import ask_user, set_run_id
@@ -124,14 +125,19 @@ SERVER_BROWSER_SECTION = """
 
 The browser now runs on Atlas's server, not on the user's laptop: ignore what \
 was said above about the laptop, browser_request_site and saved workflows \
-(they don't apply). Any public site opens. Pages are numbered lines; act by \
+(they don't apply). Before using a site, read_site_notes for it and follow \
+them (browser_open doesn't include them here). They're updated for you after \
+each chat, from what you did. What you learn about \
+how the user wants things done (which site for which journey, a fare that \
+isn't offered) goes in memory, as a short rule. Any public site opens. Pages are numbered lines; act by \
 number, and after each action you see only what changed. If a page looks \
 empty or broken, browser_switch to chromium. The user watches the page in the \
 chat as you work. Before handing over, fill in every passenger and contact \
 field you can from memory (name, email, phone), so only payment is left. \
 browser_handoff lets them take over the page from the chat on their phone: \
 use it for paying, signing in and captchas, with exactly what's in the basket. \
-When they say they're done, browser_snapshot and report what the page shows \
+On a payment page, call browser_handoff before you reply: your reply alone \
+doesn't give them the page. When they say they're done, browser_snapshot and report what the page shows \
 (a confirmation and its reference, or an error); never say it's booked or \
 paid unless the page says so. A click that books, pays, sends or deletes needs \
 `confirm` with the button's words, and only after the user said yes to it. \
@@ -471,6 +477,8 @@ async def stream_reply(messages: list[dict], user_name: str, run_id: str | None 
         if any(n.startswith("browser_") for n in names):
             own.append(workflows.workflow_tool(client, tools, memory, user_name))
         tools = [t for t in tools if agents_cfg.tool_name(t) not in workflows.RUNNER_ONLY]
+        if own_browser:  # site notes replace saved workflows here
+            tools = [t for t in tools if "workflow" not in agents_cfg.tool_name(t)]
         customs = [x for x in subs if agents_cfg.custom_by_id(x)]
         if customs:
             own.append(agents_cfg.ask_agent_tool(
@@ -494,6 +502,21 @@ async def stream_reply(messages: list[dict], user_name: str, run_id: str | None 
             callback_handler=None,
         )
 
+        async def learn() -> None:
+            """Used the server browser? Write what it learned into the site notes (site_notes.py)."""
+            log_ = site_notes.browser_log(agent.messages[len(prior):]) if own_browser else ""
+            keep = [t for t in tools if agents_cfg.tool_name(t) in ("read_site_notes", "save_site_notes")]
+            if not log_ or len(keep) < 2:
+                return
+            put(("progress", {"type": "tool", "name": "learn_site_notes", "toolUseId": f"learn-{run_id}"}))
+            asked = prompt if isinstance(prompt, str) else " ".join(
+                b.get("text", "") for b in prompt if isinstance(b, dict))
+            try:
+                learner = Agent(model=_model(cfg=cfg), system_prompt=site_notes.LEARN, tools=keep, callback_handler=None)
+                await learner.invoke_async(site_notes.request(asked, log_))
+            except Exception:
+                log.warning("Couldn't write the site notes", exc_info=True)
+
         async def pump() -> None:
             announced: set[str] = set()
             try:
@@ -512,6 +535,7 @@ async def stream_reply(messages: list[dict], user_name: str, run_id: str | None 
                         }))
                     # Arguments and results arrive from the trace handler, not
                     # here — see ww.py.
+                await learn()
             except Exception as exc:
                 log.exception("Agent run failed")
                 put(("error", str(exc) or "The assistant hit an error."))
