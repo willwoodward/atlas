@@ -17,6 +17,7 @@ export default function BrowserLive({ tools = [], live, last, onDone }) {
   const [server, setServer] = useState(false)  // the server browser (else the laptop helper)
   const [text, setText] = useState('')
   const [error, setError] = useState(null)
+  const [taking, setTaking] = useState(false)  // taking over takes a few seconds (a fresh Chromium)
   const since = useRef(Date.now() / 1000 - 5)  // only pictures from this turn
   const browsing = tools.some(t => /browser|workflow/.test(typeof t === 'string' ? t : t.name || ''))
   const auth = { Authorization: `Bearer ${token}` }
@@ -40,7 +41,7 @@ export default function BrowserLive({ tools = [], live, last, onDone }) {
     let stop = false
     const check = () => fetch(`${API}/api/browser/state`, { headers: auth })
       .then(r => (r.ok ? r.json() : null)).catch(() => null)
-      .then(s => { if (!stop) { setHanded(!!s?.handed); setServer(!!s) } })
+      .then(s => { if (!stop) { setHanded(!!s?.handed); if (s) setServer(true) } })  // once Atlas's own, always
     check()
     const id = setInterval(check, 3000)
     return () => { stop = true; clearInterval(id) }
@@ -75,7 +76,8 @@ export default function BrowserLive({ tools = [], live, last, onDone }) {
     <>
       <Replay token={token} live={live} />
       {last && !live && (
-        <Btn onClick={async () => { if (await take({ kind: 'handoff' })) setHanded(true) }} style={{ marginBottom: 10 }}>Take over the page</Btn>
+        <Btn disabled={taking} onClick={async () => { setTaking(true); if (await take({ kind: 'handoff' })) setHanded(true); setTaking(false) }}
+          style={{ marginBottom: 10 }}>{taking ? 'Opening the page for you…' : 'Take over the page'}</Btn>
       )}
       {error && <div style={{ fontSize: 12, color: 'var(--accent)' }}>{error}</div>}
     </>
